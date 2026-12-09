@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { STUDENTS_1KA23, Student } from "./data/students";
 
 type WeekKey = "w1" | "w2" | "w3" | "w4";
@@ -14,13 +14,15 @@ interface MonthRecord {
   };
 }
 
-interface AllPayments {
-  [monthKey: string]: MonthRecord;
+interface QrisSession {
+  orderId: string;
+  qrisUrl: string | null;
+  amount: number;
+  weeks: WeekKey[];
+  status: "pending" | "paid" | "expired" | "failed";
 }
 
-const STORAGE_KEY = "kas_1ka23_payments_v1";
 const WEEKLY_FEE = 5000;
-const TREASURER_PIN = "1KA23";
 
 const MONTHS = [
   "Januari",
@@ -69,61 +71,62 @@ export default function Home() {
   const [selectedNpm, setSelectedNpm] = useState<string>("");
   const [selectedMonth, setSelectedMonth] = useState<string>(getDefaultMonthKey);
   const [selectedWeeks, setSelectedWeeks] = useState<WeekKey[]>(["w1"]);
-  const [payments, setPayments] = useState<AllPayments>({});
-  const [showQrisModal, setShowQrisModal] = useState<boolean>(false);
-  const [pinInput, setPinInput] = useState<string>("");
-  const [pinError, setPinError] = useState<string>("");
-  const [isTreasurerMode, setIsTreasurerMode] = useState<boolean>(false);
+  const [monthData, setMonthData] = useState<MonthRecord>({});
+  const [isLoadingPayments, setIsLoadingPayments] = useState<boolean>(true);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [isCreatingQris, setIsCreatingQris] = useState<boolean>(false);
+  const [qrisSession, setQrisSession] = useState<QrisSession | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  useEffect(() => {
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+    setTimeout(() => setToastMessage(null), 4000);
+  }, []);
+
+  const fetchMonthPayments = useCallback(async (month: string) => {
+    setIsLoadingPayments(true);
+    setApiError(null);
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        setPayments(JSON.parse(raw));
+      const res = await fetch(`/api/payments?month=${encodeURIComponent(month)}`, {
+        cache: "no-store",
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Gagal memuat data kas.");
       }
-    } catch {
-      // Ignore storage errors
+      setMonthData(data.payments ?? {});
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : "Gagal memuat data kas.");
+      setMonthData({});
+    } finally {
+      setIsLoadingPayments(false);
     }
   }, []);
 
-  const savePayments = (next: AllPayments) => {
-    setPayments(next);
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Ignore storage errors
-    }
-  };
+  useEffect(() => {
+    fetchMonthPayments(selectedMonth);
+  }, [selectedMonth, fetchMonthPayments]);
 
   const selectedStudent: Student | undefined = useMemo(
     () => STUDENTS_1KA23.find((s) => s.npm === selectedNpm),
     [selectedNpm]
   );
 
-  const currentMonthData: MonthRecord = payments[selectedMonth] ?? {};
-
   const studentPaidMap = useMemo(() => {
     if (!selectedStudent) return {};
-    return currentMonthData[selectedStudent.npm] ?? {};
-  }, [currentMonthData, selectedStudent]);
+    return monthData[selectedStudent.npm] ?? {};
+  }, [monthData, selectedStudent]);
 
-  // Keep selectedWeeks synced with unpaid weeks when student or month changes
   useEffect(() => {
     if (!selectedStudent) {
       setSelectedWeeks(["w1"]);
       return;
     }
-    const rec = currentMonthData[selectedStudent.npm] ?? {};
+    const rec = monthData[selectedStudent.npm] ?? {};
     const firstUnpaid = WEEKS.find((w) => !rec[w.key]);
     setSelectedWeeks(firstUnpaid ? [firstUnpaid.key] : []);
   }, [selectedNpm, selectedMonth]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3500);
-  };
 
   const toggleWeekSelection = (week: WeekKey) => {
     setSelectedWeeks((prev) =>
@@ -133,87 +136,72 @@ export default function Home() {
 
   const totalAmount = selectedWeeks.length * WEEKLY_FEE;
 
-  const handleOpenQris = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedStudent || selectedWeeks.length === 0) return;
-    setPinInput("");
-    setPinError("");
-    setShowQrisModal(true);
-  };
-
-  const handleVerifyPayment = (e: React.FormEvent) => {
+  const handleCreateQris = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedStudent || selectedWeeks.length === 0) return;
 
-    if (pinInput.trim() !== TREASURER_PIN) {
-      setPinError("PIN bendahara salah.");
-      return;
-    }
+    setIsCreatingQris(true);
+    setApiError(null);
+    try {
+      const res = await fetch("/api/qris/create", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          npm: selectedStudent.npm,
+          monthKey: selectedMonth,
+          weeks: selectedWeeks,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Gagal membuat QRIS.");
+      }
 
-    const monthRecord = payments[selectedMonth] ?? {};
-    const studentRecord = monthRecord[selectedStudent.npm] ?? {};
-    const nextStudentRecord = { ...studentRecord };
-    for (const wk of selectedWeeks) {
-      nextStudentRecord[wk] = true;
-    }
-
-    const updated: AllPayments = {
-      ...payments,
-      [selectedMonth]: {
-        ...monthRecord,
-        [selectedStudent.npm]: nextStudentRecord,
-      },
-    };
-
-    savePayments(updated);
-    setShowQrisModal(false);
-    setIsTreasurerMode(true);
-
-    const labels = WEEKS.filter((w) => selectedWeeks.includes(w.key))
-      .map((w) => w.short)
-      .join(", ");
-    showToast(
-      `Pembayaran ${selectedStudent.name} (${labels} - ${formatRupiah(totalAmount)}) berhasil dicatat!`
-    );
-  };
-
-  const handleToggleCell = (npm: string, week: WeekKey) => {
-    if (!isTreasurerMode) {
-      showToast("Aktifkan Mode Bendahara terlebih dahulu untuk mengubah ceklis manual.");
-      return;
-    }
-    const monthRecord = payments[selectedMonth] ?? {};
-    const studentRecord = monthRecord[npm] ?? {};
-    const currentVal = Boolean(studentRecord[week]);
-
-    const updated: AllPayments = {
-      ...payments,
-      [selectedMonth]: {
-        ...monthRecord,
-        [npm]: {
-          ...studentRecord,
-          [week]: !currentVal,
-        },
-      },
-    };
-    savePayments(updated);
-  };
-
-  const handleToggleTreasurerMode = () => {
-    if (isTreasurerMode) {
-      setIsTreasurerMode(false);
-      showToast("Mode Bendahara dinonaktifkan.");
-      return;
-    }
-    const entered = window.prompt("Masukkan PIN Bendahara:");
-    if (entered === null) return;
-    if (entered.trim() === TREASURER_PIN) {
-      setIsTreasurerMode(true);
-      showToast("Mode Bendahara aktif. Anda bisa klik sel minggu untuk edit.");
-    } else {
-      showToast("PIN Bendahara salah.");
+      setQrisSession({
+        orderId: data.orderId,
+        qrisUrl: data.qrisUrl,
+        amount: data.amount,
+        weeks: data.weeks,
+        status: "pending",
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Gagal membuat QRIS.";
+      setApiError(msg);
+      showToast(msg);
+    } finally {
+      setIsCreatingQris(false);
     }
   };
+
+  // Auto-poll payment status every 3 seconds while QRIS modal is pending
+  useEffect(() => {
+    if (!qrisSession || qrisSession.status !== "pending") return;
+
+    const intervalId = setInterval(async () => {
+      try {
+        const res = await fetch(
+          `/api/qris/status?orderId=${encodeURIComponent(qrisSession.orderId)}`,
+          { cache: "no-store" }
+        );
+        if (!res.ok) return;
+        const data = await res.json();
+
+        if (data.status === "paid") {
+          setQrisSession((prev) => (prev ? { ...prev, status: "paid" } : null));
+          await fetchMonthPayments(selectedMonth);
+          showToast("Pembayaran masuk & otomatis tercatat di dashboard!");
+        } else if (data.status === "expired" || data.status === "failed") {
+          setQrisSession((prev) =>
+            prev ? { ...prev, status: data.status } : null
+          );
+        }
+      } catch {
+        // Ignore transient network errors during polling
+      }
+    }, 3000);
+
+    return () => clearInterval(intervalId);
+  }, [qrisSession, selectedMonth, fetchMonthPayments, showToast]);
 
   const filteredStudents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -227,7 +215,7 @@ export default function Home() {
     let totalChecks = 0;
     let fullPaidStudents = 0;
     for (const s of STUDENTS_1KA23) {
-      const rec = currentMonthData[s.npm] ?? {};
+      const rec = monthData[s.npm] ?? {};
       const count = WEEKS.filter((w) => rec[w.key]).length;
       totalChecks += count;
       if (count === 4) fullPaidStudents += 1;
@@ -238,7 +226,7 @@ export default function Home() {
       totalMoney: totalChecks * WEEKLY_FEE,
       fullPaidStudents,
     };
-  }, [currentMonthData]);
+  }, [monthData]);
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -254,7 +242,7 @@ export default function Home() {
                 Kas Kelas 1KA23
               </h1>
               <p className="text-sm text-indigo-100">
-                Bayar kas per minggu atau beberapa minggu sekaligus via QRIS
+                Pembayaran QRIS otomatis terdeteksi &amp; langsung masuk dashboard
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3">
@@ -267,17 +255,6 @@ export default function Home() {
                   className="ml-2 rounded-lg border border-white/30 bg-white/15 px-3 py-1.5 text-sm font-medium text-white outline-none focus:bg-white/25"
                 />
               </label>
-              <button
-                type="button"
-                onClick={handleToggleTreasurerMode}
-                className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
-                  isTreasurerMode
-                    ? "border-emerald-300 bg-emerald-500 text-white"
-                    : "border-white/30 bg-white/15 text-white hover:bg-white/25"
-                }`}
-              >
-                {isTreasurerMode ? "Mode Bendahara: ON" : "Mode Bendahara"}
-              </button>
             </div>
           </div>
         </div>
@@ -291,6 +268,12 @@ export default function Home() {
       )}
 
       <main className="mx-auto max-w-6xl space-y-6 px-4 py-6 sm:px-6">
+        {apiError && (
+          <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+            <strong>Info Konfigurasi:</strong> {apiError}
+          </div>
+        )}
+
         {/* Stats Cards */}
         <section className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -328,10 +311,10 @@ export default function Home() {
                 Bayar Kas Kelas
               </h2>
               <p className="mt-1 text-xs text-slate-500">
-                Pilih nama, tentukan berapa minggu yang ingin dibayar sekaligus, lalu scan QRIS.
+                Pilih nama, tentukan berapa minggu sekaligus, lalu scan QRIS. Status lunas akan otomatis terisi setelah pembayaran berhasil.
               </p>
 
-              <form onSubmit={handleOpenQris} className="mt-4 space-y-4">
+              <form onSubmit={handleCreateQris} className="mt-4 space-y-4">
                 <div>
                   <label
                     htmlFor="student-name"
@@ -419,10 +402,16 @@ export default function Home() {
 
                 <button
                   type="submit"
-                  disabled={!selectedStudent || selectedWeeks.length === 0}
+                  disabled={
+                    !selectedStudent ||
+                    selectedWeeks.length === 0 ||
+                    isCreatingQris
+                  }
                   className="w-full rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-300"
                 >
-                  Bayar dengan QRIS ({formatRupiah(totalAmount)})
+                  {isCreatingQris
+                    ? "Membuat QRIS..."
+                    : `Bayar dengan QRIS (${formatRupiah(totalAmount)})`}
                 </button>
               </form>
             </div>
@@ -437,7 +426,9 @@ export default function Home() {
                     Dashboard Kas — {formatMonthLabel(selectedMonth)}
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Rekap pembayaran mingguan kelas 1KA23 ({formatRupiah(WEEKLY_FEE)}/minggu).
+                    {isLoadingPayments
+                      ? "Memuat data terbaru..."
+                      : `Rekap otomatis mingguan kelas 1KA23 (${formatRupiah(WEEKLY_FEE)}/minggu).`}
                   </p>
                 </div>
                 <input
@@ -465,7 +456,7 @@ export default function Home() {
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {filteredStudents.map((student) => {
-                      const rec = currentMonthData[student.npm] ?? {};
+                      const rec = monthData[student.npm] ?? {};
                       const paidCount = WEEKS.filter((w) => rec[w.key]).length;
                       return (
                         <tr
@@ -485,22 +476,16 @@ export default function Home() {
                             const isPaid = Boolean(rec[w.key]);
                             return (
                               <td key={w.key} className="px-2 py-2.5 text-center">
-                                <button
-                                  type="button"
-                                  onClick={() => handleToggleCell(student.npm, w.key)}
-                                  title={
-                                    isTreasurerMode
-                                      ? `Klik untuk ubah status ${w.label}`
-                                      : `${w.label}: ${isPaid ? "Sudah bayar" : "Belum bayar"}`
-                                  }
-                                  className={`inline-flex h-7 w-7 items-center justify-center rounded-full text-xs font-bold transition ${
+                                <span
+                                  title={`${w.label}: ${isPaid ? "Sudah bayar" : "Belum bayar"}`}
+                                  className={`inline-flex h-7 w-7 items-center justify-center rounded-full text-xs font-bold ${
                                     isPaid
                                       ? "bg-emerald-100 text-emerald-700"
                                       : "bg-slate-100 text-slate-400"
-                                  } ${isTreasurerMode ? "cursor-pointer hover:ring-2 hover:ring-indigo-300" : "cursor-default"}`}
+                                  }`}
                                 >
                                   {isPaid ? "✓" : "—"}
-                                </button>
+                                </span>
                               </td>
                             );
                           })}
@@ -528,8 +513,8 @@ export default function Home() {
         </div>
       </main>
 
-      {/* QRIS Modal */}
-      {showQrisModal && selectedStudent && (
+      {/* Dynamic QRIS Auto-Detect Modal */}
+      {qrisSession && selectedStudent && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm">
           <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
             <div className="flex items-start justify-between">
@@ -539,7 +524,7 @@ export default function Home() {
                 </h3>
                 <p className="text-xs text-slate-500">
                   {selectedStudent.name} ({selectedStudent.npm}) •{" "}
-                  {WEEKS.filter((w) => selectedWeeks.includes(w.key))
+                  {WEEKS.filter((w) => qrisSession.weeks.includes(w.key))
                     .map((w) => w.short)
                     .join(", ")}{" "}
                   ({formatMonthLabel(selectedMonth)})
@@ -547,7 +532,7 @@ export default function Home() {
               </div>
               <button
                 type="button"
-                onClick={() => setShowQrisModal(false)}
+                onClick={() => setQrisSession(null)}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
               >
                 ✕
@@ -555,53 +540,64 @@ export default function Home() {
             </div>
 
             <div className="mt-3 rounded-xl bg-indigo-50 px-4 py-2.5 text-center">
-              <p className="text-xs text-indigo-700">Nominal Transfer QRIS:</p>
+              <p className="text-xs text-indigo-700">Nominal Otomatis:</p>
               <p className="text-xl font-extrabold text-indigo-900">
-                {formatRupiah(totalAmount)}
+                {formatRupiah(qrisSession.amount)}
               </p>
             </div>
 
-            <div className="mt-3 flex justify-center rounded-xl border border-slate-200 bg-slate-50 p-3">
-              <img
-                src="/kaskelas/qris-1ka23.jpg"
-                alt="QRIS Kas 1KA23"
-                className="max-h-72 w-auto rounded-lg object-contain"
-              />
-            </div>
-
-            <form onSubmit={handleVerifyPayment} className="mt-4 space-y-2.5">
-              <label className="block text-xs font-medium text-slate-600">
-                Verifikasi Bendahara (setelah scan &amp; bayar):
-                <input
-                  type="password"
-                  value={pinInput}
-                  onChange={(e) => {
-                    setPinInput(e.target.value);
-                    setPinError("");
-                  }}
-                  placeholder="Masukkan PIN Bendahara (default: 1KA23)"
-                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200"
-                />
-              </label>
-              {pinError && (
-                <p className="text-xs font-medium text-rose-600">{pinError}</p>
-              )}
-              <div className="flex gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setShowQrisModal(false)}
-                  className="flex-1 rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  Tutup
-                </button>
-                <button
-                  type="submit"
-                  className="flex-1 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700"
-                >
-                  Verifikasi Lunas
-                </button>
+            {qrisSession.status === "paid" ? (
+              <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-6 text-center">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100 text-2xl text-emerald-600">
+                  ✓
+                </div>
+                <h4 className="mt-3 text-base font-bold text-emerald-800">
+                  Pembayaran Berhasil Terdeteksi!
+                </h4>
+                <p className="mt-1 text-xs text-emerald-700">
+                  Ceklis mingguan di dashboard sudah terisi otomatis.
+                </p>
               </div>
-            </form>
+            ) : (
+              <>
+                <div className="mt-3 flex justify-center rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  {qrisSession.qrisUrl ? (
+                    <img
+                      src={qrisSession.qrisUrl}
+                      alt="QRIS Dinamis Kas 1KA23"
+                      className="h-64 w-64 rounded-lg object-contain"
+                    />
+                  ) : (
+                    <p className="py-12 text-xs text-slate-500">
+                      QRIS tidak tersedia.
+                    </p>
+                  )}
+                </div>
+
+                <div className="mt-3 flex items-center justify-center gap-2 text-xs font-medium text-slate-600">
+                  {qrisSession.status === "pending" ? (
+                    <>
+                      <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-amber-500" />
+                      <span>Menunggu pembayaran masuk (deteksi otomatis)...</span>
+                    </>
+                  ) : (
+                    <span className="text-rose-600">
+                      QRIS kedaluwarsa atau gagal. Silakan buat ulang.
+                    </span>
+                  )}
+                </div>
+              </>
+            )}
+
+            <div className="mt-4 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setQrisSession(null)}
+                className="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                {qrisSession.status === "paid" ? "Selesai" : "Tutup"}
+              </button>
+            </div>
           </div>
         </div>
       )}
