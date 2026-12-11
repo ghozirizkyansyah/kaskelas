@@ -294,7 +294,7 @@ export default function Home() {
                 Kas Kelas 1KA23
               </h1>
               <p className="mt-1.5 text-xs text-emerald-100/90 sm:text-sm">
-                ⚡ Bayar lewat QRIS. Status iuran diperbarui otomatis setelah pembayaran berhasil.
+                ⚡ Ayok jangan lupa bayar kas teman-teman tercinta.
               </p>
             </div>
 
@@ -473,11 +473,10 @@ export default function Home() {
                               <td key={w.key} className="px-2 py-2.5 text-center">
                                 <span
                                   title={`${w.label}: ${isPaid ? "Lunas" : "Belum bayar"}`}
-                                  className={`inline-flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-bold ${
-                                    isPaid
+                                  className={`inline-flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-bold ${isPaid
                                       ? "bg-[#DFF3A4] text-[#113C2E]"
                                       : "bg-[#F1F3ED] text-[#9AA69E]"
-                                  }`}
+                                    }`}
                                 >
                                   {isPaid ? "✓" : "—"}
                                 </span>
@@ -600,13 +599,12 @@ export default function Home() {
                           type="button"
                           disabled={alreadyPaid || !selectedStudent}
                           onClick={() => toggleWeekSelection(w.key)}
-                          className={`flex items-center justify-between rounded-xl border px-3 py-2 text-left text-xs font-semibold transition ${
-                            alreadyPaid
+                          className={`flex items-center justify-between rounded-xl border px-3 py-2 text-left text-xs font-semibold transition ${alreadyPaid
                               ? "cursor-not-allowed border-[#C7E388] bg-[#EAF4D3] text-[#113C2E]"
                               : isChecked
-                              ? "border-[#113C2E] bg-[#EAF4D3]/60 text-[#113C2E]"
-                              : "border-[#DCE2D5] bg-white text-[#4A5B51] hover:bg-[#FAFBF8] disabled:cursor-not-allowed disabled:opacity-50"
-                          }`}
+                                ? "border-[#113C2E] bg-[#EAF4D3]/60 text-[#113C2E]"
+                                : "border-[#DCE2D5] bg-white text-[#4A5B51] hover:bg-[#FAFBF8] disabled:cursor-not-allowed disabled:opacity-50"
+                            }`}
                         >
                           <span>{w.label}</span>
                           <span className="text-[11px]">
